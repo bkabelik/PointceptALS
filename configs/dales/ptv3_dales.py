@@ -1,10 +1,12 @@
 _base_ = ["../_base_/default_runtime.py"]
 
 # --- General Config ---
-batch_size = 2  # Total BS
+batch_size = 2  # Per-step micro-batch
+gradient_accumulation_steps = 4  # Effective batch size = 8 (more stable sparse BN & rare-class gradients)
+num_worker = 8
 epoch = 150
 eval_epoch = 150
-empty_cache = True
+empty_cache = False
 enable_amp = True
 amp_dtype = "bfloat16"
 clip_grad = 0.5
@@ -67,7 +69,7 @@ data = dict(
         split="train",
         data_root=data_root,
         transform=[
-            dict(type="RandomRotate", angle=[-3.1415926, 3.1415926], axis="z", center=[0, 0, 0], p=0.5),
+            dict(type="RandomRotate", angle=[-1, 1], axis="z", center=[0, 0, 0], p=0.5),
             dict(type="RandomScale", scale=[0.9, 1.1]),
             dict(type="RandomFlip", p=0.5),
             dict(type="RandomJitter", sigma=0.005, clip=0.02),

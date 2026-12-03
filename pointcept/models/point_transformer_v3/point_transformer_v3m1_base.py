@@ -73,6 +73,8 @@ class SerializedAttention(PointModule):
         self.upcast_attention = upcast_attention
         self.upcast_softmax = upcast_softmax
         self.enable_rpe = enable_rpe
+        if enable_flash and flash_attn is None:
+            enable_flash = False
         self.enable_flash = enable_flash
         if enable_flash:
             assert (
@@ -192,18 +194,25 @@ class SerializedAttention(PointModule):
             q, k, v = (
                 qkv.reshape(-1, K, 3, H, C // H).permute(2, 0, 3, 1, 4).unbind(dim=0)
             )
-            # attn
-            if self.upcast_attention:
-                q = q.float()
-                k = k.float()
-            attn = (q * self.scale) @ k.transpose(-2, -1)  # (N', H, K, K)
-            if self.enable_rpe:
-                attn = attn + self.rpe(self.get_rel_pos(point, order))
-            if self.upcast_softmax:
-                attn = attn.float()
-            attn = self.softmax(attn)
-            attn = self.attn_drop(attn).to(qkv.dtype)
-            feat = (attn @ v).transpose(1, 2).reshape(-1, C)
+            if not self.enable_rpe and hasattr(torch.nn.functional, "scaled_dot_product_attention"):
+                # Native PyTorch 2.x FlashAttention-2 / cuDNN SDPA (fast on Windows & Linux without flash_attn)
+                drop_p = self.attn_drop.p if (self.training and hasattr(self.attn_drop, "p")) else 0.0
+                feat = torch.nn.functional.scaled_dot_product_attention(
+                    q, k, v, dropout_p=drop_p, scale=self.scale
+                ).transpose(1, 2).reshape(-1, C)
+            else:
+                # Fallback eager attention (only needed when RPE is enabled)
+                if self.upcast_attention:
+                    q = q.float()
+                    k = k.float()
+                attn = (q * self.scale) @ k.transpose(-2, -1)  # (N', H, K, K)
+                if self.enable_rpe:
+                    attn = attn + self.rpe(self.get_rel_pos(point, order))
+                if self.upcast_softmax:
+                    attn = attn.float()
+                attn = self.softmax(attn)
+                attn = self.attn_drop(attn).to(qkv.dtype)
+                feat = (attn @ v).transpose(1, 2).reshape(-1, C)
         else:
             feat = flash_attn.flash_attn_varlen_qkvpacked_func(
                 qkv.to(torch.bfloat16).reshape(-1, 3, H, C // H),
